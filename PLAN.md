@@ -1,0 +1,205 @@
+# Automated Language Translation Tool — Tauri v2 Implementation Plan
+
+## 1. Goal & Scope
+
+Build a lightweight, keyboard-first desktop utility in **Tauri v2 (Rust + TypeScript/React)** that runs resident in the system tray, wakes up via a customizable global shortcut from any application, polishes the user's input text (primarily Chinese), and translates it into the specified target language (primarily English).
+
+- **Primary Target:** Windows 10/11 (native `.exe` / NSIS or `.msi` installer).
+- **Cross-Platform Readiness:** Structured from day one so migrating to **macOS** later only requires implementing a small OS-specific Rust module (~85–90% shared codebase).
+- **AI Backend:** Reuses the user's local **Magpie** gateway (`http://127.0.0.1:3425/v1`) for OpenAI-compatible streaming, model selection, and automatic quota failover.
+- **Offline / Fallback Backend:** Automatically falls back to a free online translation endpoint when Magpie is stopped or unreachable (clearly labeled as translate-only without AI polishing).
+
+---
+
+## 2. Verified Local Environment & Prerequisites
+
+Environment checks on this machine confirmed:
+- **Local Magpie Gateway:** Running and reachable on Windows at `http://127.0.0.1:3425/api/hello` (`magpie v0.1.6651`).
+- **Windows Host Toolchain:** Node.js `v26.15.0` and npm `11.18.0` are installed.
+- **Missing Prerequisites (Phase 0):**
+  - Install Rust (`rustup` with `x86_64-pc-windows-msvc` toolchain) on the **Windows host**.
+  - Ensure **Microsoft Visual Studio C++ Build Tools** (Desktop development with C++) and **WebView2 Runtime** (preinstalled on Windows 11) are available on the Windows host.
+  - Initialize Git (`git init`) before scaffolding so changes can be tracked cleanly.
+- **Build Host Rule:** Tauri v2 development (`npm run tauri dev`) and release builds (`npm run tauri build`) must run natively on the **Windows host** (PowerShell / Windows Terminal), not inside WSL, because the app compiles against Win32 APIs (`windows-rs`) and WebView2.
+
+---
+
+## 3. System Architecture
+
+```text
+[Any Active Windows App]
+        │
+        ▼  (Global Hotkey, e.g. Alt+Space)
+┌──────────────────────────────────────────────────────────────┐
+│ Tauri v2 Rust Core (src-tauri)                               │
+│  ├─ platform/windows.rs  ──► Capture prev HWND, safe paste   │
+│  ├─ platform/macos.rs    ──► Future macOS CGEvent/NSPanel    │
+│  ├─ llm/magpie.rs        ──► /api/hello, /v1/models, SSE     │
+│  ├─ llm/fallback.rs      ──► Free web translation fallback   │
+│  ├─ prompt.rs            ──► Polish + translate templates    │
+│  └─ config.rs            ──► Persistent JSON preferences     │
+└───────────────┬──────────────────────────────────────────────┘
+                │ Tauri IPC Commands & Streaming Events
+                ▼
+┌──────────────────────────────────────────────────────────────┐
+│ Frameless Floating UI (React + TypeScript + Tailwind)        │
+│  ├─ Top Bar: Language Pair · Tone Preset · Engine Status     │
+│  ├─ Input Pane: Multi-line Chinese/source text box           │
+│  └─ Output Panes: [Polished Input] + [Translated Output]     │
+└──────────────────────────────────────────────────────────────┘
+```
+
+### Planned Directory Layout
+
+```text
+Automated-Language-Translation-Tool/
+├── PLAN.md
+├── package.json
+├── vite.config.ts
+├── src/                          # Frontend (React + TypeScript + Tailwind)
+│   ├── main.tsx
+│   ├── App.tsx                   # Floating popup layout & keyboard navigation
+│   ├── components/
+│   │   ├── TopBar.tsx            # Lang selector, tone pills, Magpie status badge
+│   │   ├── InputBox.tsx          # Auto-focused textarea with submit shortcuts
+│   │   ├── OutputPanes.tsx       # Dual-pane live streaming (Polished + Translation)
+│   │   └── SettingsModal.tsx     # Hotkey, Magpie model/port, auto-paste toggles
+│   ├── hooks/
+│   │   └── useTranslationStream.ts
+│   └── types/
+│       └── api.ts
+└── src-tauri/                    # Native Rust Backend
+    ├── Cargo.toml
+    ├── tauri.conf.json
+    └── src/
+        ├── main.rs
+        ├── lib.rs                # Tauri builder, tray setup, global shortcut registration
+        ├── commands.rs           # IPC commands exposed to frontend
+        ├── config.rs             # App config load/save (app_config_dir/settings.json)
+        ├── prompt.rs             # System prompts, tone presets, delimited stream parser
+        ├── llm/
+        │   ├── mod.rs            # Unified Translator trait + orchestration
+        │   ├── magpie.rs         # Magpie port detection, /api/hello, /v1/models, SSE stream
+        │   └── fallback.rs       # Free online translation fallback provider
+        └── platform/
+            ├── mod.rs            # Cross-platform PlatformController trait
+            ├── windows.rs        # Win32 HWND capture, clipboard retry, SendInput paste
+            └── macos.rs          # Stub + trait impl notes for future macOS port
+```
+
+---
+
+## 4. Key Technical Designs
+
+### 4.1 Magpie Gateway Integration (`llm/magpie.rs`)
+- **Port Discovery (Read-Only):** Read `%USERPROFILE%\.config\magpie\settings.json` (read-only; never write to it) to pick up a custom `port` if set, falling back to `127.0.0.1:3425`.
+- **Health Check:** Call `GET http://127.0.0.1:<port>/api/hello` with a short timeout (~500 ms) on app launch and on demand.
+- **Model Discovery:** Call `GET http://127.0.0.1:<port>/v1/models` with `Authorization: Bearer <gateway_key>` (defaulting to a named client token like `magpie-translator` or a user-configured gateway key so usage is tracked under its own app name in Magpie).
+- **Streaming Request:** Call `POST http://127.0.0.1:<port>/v1/chat/completions` with `stream: true` using `reqwest` in Rust (avoiding WebView CORS issues and keeping network control in one place). Emit incremental token chunks to the frontend via Tauri Channel / Events and support instant cancellation (`AbortHandle`) if the user edits input or presses `Esc`.
+
+### 4.2 Single-Pass Polish + Translate Prompting (`prompt.rs`)
+To keep latency low (target 1–3 seconds total) while still letting the user verify how their Chinese was polished before translating, use a **single streaming LLM call** with lightweight section delimiters instead of JSON (which cannot be streamed cleanly into separate UI panes):
+
+```text
+[POLISHED]
+<polished Chinese text>
+[TRANSLATION]
+<natural English translation>
+```
+
+- **Streaming Parser:** Rust parses incoming SSE chunks on the fly, routing tokens after `[POLISHED]` to the Polished pane and tokens after `[TRANSLATION]` to the Translation pane in real time.
+- **Tone Presets:**
+  - `Natural` (default): Idiomatic, clear everyday communication.
+  - `Professional`: Polite, workplace-appropriate (emails, Slack, docs).
+  - `Concise`: Short, direct, stripped of filler.
+  - `Technical`: Preserves code identifiers, API names, and engineering terminology.
+- **Direct Translate Mode (Optional Toggle):** Skips the `[POLISHED]` section for maximum speed when polishing isn't needed.
+
+### 4.3 Free Online Translation Fallback (`llm/fallback.rs`)
+- Triggered automatically (if enabled in settings) when Magpie is unreachable or returns a fatal error, or selectable manually in the TopBar.
+- Uses a lightweight HTTP adapter (e.g., unofficial Google Translate web endpoint `translate.googleapis.com/translate_a/single` with MyMemory as secondary backup).
+- Displays an explicit amber badge in the UI (`Free Fallback — Translate Only`) so the user knows no AI polishing occurred.
+
+### 4.4 Global Hotkey & Safe Auto-Paste State Machine (`platform/windows.rs`)
+Auto-paste is the highest-risk UX area on Windows. Implement it directly with `windows-rs` rather than high-level input crates:
+
+1. **Capture Focus Before Showing Popup:** When the global shortcut fires (default `Alt+Space`), immediately record `prev_hwnd = GetForegroundWindow()` before showing/focusing the Tauri window.
+2. **Window Positioning:** Show the frameless, always-on-top window centered on the monitor containing the cursor (respecting HiDPI scale factors), and focus the input textarea.
+3. **Confirm & Copy:** When the user triggers *Paste Back*, optionally snapshot current clipboard text, then write the translated output to the Windows clipboard with a retry loop (up to 3 attempts, 20 ms backoff) to avoid `OpenClipboard` lock failures from Windows Clipboard History (`Win+V`) or other clipboard managers.
+4. **Hide & Verify Focus Return:** Call `window.hide()`, then poll `GetForegroundWindow()` every 15 ms (up to 120 ms timeout) until it matches `prev_hwnd`. If focus did not return automatically, call `SetForegroundWindow(prev_hwnd)`.
+5. **Release Stuck Modifiers:** Check `GetAsyncKeyState` for `Ctrl`, `Alt`, `Shift`, and `Win`, and send `KEYEVENTF_KEYUP` for any held modifier keys so synthetic paste doesn't become `Ctrl+Alt+V`.
+6. **Dispatch Paste:** Send `Ctrl+V` via `SendInput`—or `Ctrl+Shift+V` when the target window class is a known terminal (e.g., `CASCADIA_HOSTING_WINDOW_CLASS` for Windows Terminal).
+7. **Graceful UAC / Failure Fallback:** If the target window is elevated (UIPI blocks `SendInput`) or auto-paste is disabled, leave the translation on the clipboard and show a brief non-intrusive status confirmation.
+8. **Optional Clipboard Restoration:** If enabled in settings, restore the user's previous clipboard content after ~300 ms.
+
+### 4.5 Cross-Platform Isolation for Future macOS Support (`platform/macos.rs`)
+Define a single Rust trait:
+```rust
+pub trait PlatformController: Send + Sync {
+    fn capture_foreground_context(&self);
+    fn paste_to_previous_app(&self, text: &str, preserve_clipboard: bool) -> Result<PasteOutcome, String>;
+}
+```
+When porting to macOS later:
+- Implement `PlatformController` using `NSApplication::hide()` + Quartz `CGEvent` (`Cmd+V`) + Accessibility permission check.
+- Add `tauri-nspanel` so the popup floats over macOS fullscreen apps and Spaces.
+- Keep all frontend code, Magpie client, prompt logic, fallback logic, and config unchanged.
+
+---
+
+## 5. UI & Keyboard Workflow
+
+- **Default Window:** Frameless, rounded, subtle shadow, `640×420` (auto-grows up to screen limit), follows OS dark/light mode.
+- **Keyboard-First Controls:**
+  - `Alt+Space` (configurable): Toggle popup from any app.
+  - `Enter` / `Ctrl+Enter`: Submit input for polish + translation (configurable: single-key `Enter` submits and `Shift+Enter` inserts newline, or vice versa).
+  - `Ctrl+Enter` (after result ready) or click **Paste**: Hide popup and auto-paste translation into previous app.
+  - `Ctrl+C` (when no text is selected): Copy translated output to clipboard.
+  - `Tab`: Cycle tone preset (`Natural` → `Professional` → `Concise` → `Technical`).
+  - `Esc`: Cancel active stream if running, or hide popup.
+  - `Ctrl+,`: Open Settings modal.
+- **System Tray Menu:** Open Translator, Settings, Refresh Magpie Models, Launch at Startup, Quit.
+
+---
+
+## 6. Phased Implementation Roadmap
+
+| Phase | Scope & Deliverables | Est. Effort |
+| :--- | :--- | :--- |
+| **Phase 0: Environment & Scaffold** | Install Rust + MSVC Build Tools on Windows; `git init`; scaffold Tauri v2 + React + TypeScript + Tailwind; verify `npm run tauri dev` launches a blank frameless window on Windows. | **0.5 day** |
+| **Phase 1: Core MVP** | System tray + `tauri-plugin-global-shortcut`; frameless popup UI; Magpie `/api/hello` + `/v1/models` + SSE streaming `/v1/chat/completions`; delimited dual-pane live streaming (`Polished` + `Translation`); manual copy button & `Esc` dismiss. | **1–1.5 days** |
+| **Phase 2: Auto-Paste, UX & Fallback** | `platform/windows.rs` safe auto-paste state machine; clipboard backup/restore; tone presets & language selector; free online translation fallback; persistent Settings modal (`config.rs`); request cancellation on re-edit. | **1–1.5 days** |
+| **Phase 3: Packaging & Polish** | `tauri-plugin-autostart` (launch with Windows); cursor-aware multi-monitor HiDPI positioning; edge-case hardening (Electron apps, Windows Terminal, elevated windows); NSIS/MSI release build; `platform/macos.rs` stub & porting notes. | **0.5–1 day** |
+
+**Total Estimated Effort:** ~3.5–4.5 days for a polished daily-driver Windows build.
+
+---
+
+## 7. Verification & Testing Plan
+
+### Automated Tests (`cargo test` & Frontend Unit Tests)
+- Delimited stream parser tests (normal chunks, split delimiter across chunk boundaries like `[POLI` + `SHED]`, missing `[POLISHED]` header fallback, empty/cancelled stream).
+- Config load/save round-trip and default fallback when config file is missing or malformed.
+- Magpie `settings.json` port parsing (custom port, missing file fallback to `3425`).
+- Fallback translation HTTP response parsing against recorded fixture payloads.
+
+### Manual Windows Compatibility Matrix
+Verify global hotkey wake-up, streaming latency, and auto-paste across:
+1. **Browsers:** Chrome / Edge (web textareas, Gmail, GitHub).
+2. **Electron / Chat Apps:** VS Code, Slack / Discord, WeChat.
+3. **Native Windows Apps:** Notepad, Microsoft Word.
+4. **Terminals:** Windows Terminal / PowerShell (`Ctrl+Shift+V` path).
+5. **Elevated Admin Window:** Confirm graceful clipboard-only fallback without crashing or hanging.
+6. **Magpie Offline Test:** Stop Magpie and verify automatic switch to Free Fallback with amber badge.
+
+---
+
+## 8. Open Decisions to Finalize During Review
+
+Before starting Phase 0/1 implementation, confirm these 5 preferences:
+
+1. **Enter Key Behavior:** Should `Enter` submit the prompt (with `Shift+Enter` for newline), or should `Ctrl+Enter` submit (keeping `Enter` for multi-line paragraphs)?
+2. **Selected-Text Capture:** Do you want a second optional hotkey (e.g., `Alt+Shift+Space`) that automatically copies currently highlighted text into the popup on wake-up, or only manual typing?
+3. **Default Magpie Model / Routing Group:** Should the app default to a specific fast model or routing group in Magpie (e.g., `group/fast`), or auto-select the first available model from `/v1/models` until changed in Settings?
+4. **Free Fallback Provider:** Is the unofficial Google Translate web endpoint acceptable as the primary free fallback, or would you prefer an official free-tier API (e.g., DeepL Free / MyMemory / LibreTranslate)?
+5. **Local History:** Should translations stay strictly ephemeral (nothing written to disk for privacy), or should the app keep a small local ring buffer (e.g., last 20 items)?
