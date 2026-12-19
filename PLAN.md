@@ -203,3 +203,17 @@ Before starting Phase 0/1 implementation, confirm these 5 preferences:
 3. **Default Magpie Model / Routing Group:** Should the app default to a specific fast model or routing group in Magpie (e.g., `group/fast`), or auto-select the first available model from `/v1/models` until changed in Settings?
 4. **Free Fallback Provider:** Is the unofficial Google Translate web endpoint acceptable as the primary free fallback, or would you prefer an official free-tier API (e.g., DeepL Free / MyMemory / LibreTranslate)?
 5. **Local History:** Should translations stay strictly ephemeral (nothing written to disk for privacy), or should the app keep a small local ring buffer (e.g., last 20 items)?
+
+---
+
+## 9. 审阅意见（2026-12-19）
+
+**方案可行，Tauri v2 可以保留，但不建议按当前范围直接开工。** 首版先做「热键呼出 → 中文润色并翻译 → 预览 → 一键复制」，把自动回贴和第三方兜底拆出去。以下是对原版计划的只读审阅；行号指初版提交。本次未运行任何功能测试。
+
+1. **高｜第三方兜底不能默认自动发送原文（L10、L119–121、L193、L204）。** Magpie 失败后直接把原文发往另一个服务，事后黄标不算用户同意，而且兜底只能翻译，不能补齐润色。首版不接；后续做成明确显示供应商的「仅翻译」按钮，用户点了才发送。不要把非官方 Google 接口作为默认依赖。
+2. **高｜当前回贴方案可能贴错位置，也可能覆盖剪贴板（L126–133、L154–159）。** 找回原窗口句柄，不代表找回了浏览器标签页或原输入框；固定等 300 ms 也不能保证目标已经读取剪贴板。仅备份文本会丢掉图片、文件列表等格式，恢复时还可能覆盖用户刚复制的新内容。首版只复制；以后回贴应独立触发，无法确认焦点就不注入，不人为释放用户仍按着的修饰键，也不要无条件恢复剪贴板。`SetForegroundWindow` 不保证成功，`SendInput` 也受 Windows 完整性级别限制。[Microsoft：前台窗口](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setforegroundwindow) · [Microsoft：SendInput](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput)
+3. **中｜先锁定 Magpie 路由，再选输出协议（L94–110、L203）。** `/api/hello` 响应和 `/v1/models` 有列表，都不能证明目标路由能稳定返回所需格式；不要默认选列表第一项。先指定一个模型组，用无敏感样例验证实际请求。JSON 并不是不能流式输出，但 Magpie 和选定模型是否支持结构化输出尚未实测。首版可以等两个字段完整并通过校验后再展示；若保留分隔标记流式预览，缺字段或输出不完整时不能当成成功。[OpenAI：结构化输出](https://developers.openai.com/api/docs/guides/structured-outputs)
+4. **中｜补两条日用验收：中文输入法和请求串线（L98、L154–159、L180–193）。** 输入法选词时按 Enter 不得误提交；编辑、取消或连续提交时，旧请求即使晚到也不能覆盖新结果。建议统一 `Ctrl+Enter` 为提交，回贴另设快捷键；用请求 ID 丢弃过期回包。另把 `Alt+Space` 作为可改选项，不把它当成可靠的默认键。
+5. **中｜3.5–4.5 天不能同时承诺当前所有功能（L8、L135–146、L165–174）。** 按一名开发者、Windows 构建环境和 Magpie 接口可用估算：**0.5–1 天**打通原型，**2–3 天累计**做出能日用的复制版；如果还要做回贴、第三方备选、多屏兼容和安装包，**累计按 5–8 个工作日**留预算更稳。macOS 单独估时，不先承诺 85–90% 复用；窗口焦点、辅助功能权限和打包都需要实测。
+
+**开工前只设一个验证点：**在 Windows 上跑通「热键 → 中文输入法 → 指定 Magpie 模型组 → 两份结果 → 复制」，记录短句的首字延迟和译文可复制时间。把原定的 1–3 秒当成待验证的体验目标，不当成承诺。
