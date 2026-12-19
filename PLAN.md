@@ -217,3 +217,42 @@ Before starting Phase 0/1 implementation, confirm these 5 preferences:
 5. **中｜3.5–4.5 天不能同时承诺当前所有功能（L8、L135–146、L165–174）。** 按一名开发者、Windows 构建环境和 Magpie 接口可用估算：**0.5–1 天**打通原型，**2–3 天累计**做出能日用的复制版；如果还要做回贴、第三方备选、多屏兼容和安装包，**累计按 5–8 个工作日**留预算更稳。macOS 单独估时，不先承诺 85–90% 复用；窗口焦点、辅助功能权限和打包都需要实测。
 
 **开工前只设一个验证点：**在 Windows 上跑通「热键 → 中文输入法 → 指定 Magpie 模型组 → 两份结果 → 复制」，记录短句的首字延迟和译文可复制时间。把原定的 1–3 秒当成待验证的体验目标，不当成承诺。
+
+---
+
+## 10. Finalized v1 Decisions & Live Smoke Test (2026-12-19)
+
+### Locked v1 Scope & Technical Decisions
+
+1. **Global Hotkey (`platform/windows.rs`):**
+   - **Default:** Double-tap Right Ctrl (`VK_RCONTROL` / `ControlRight`).
+   - **Implementation:** Low-level Windows keyboard hook (`SetWindowsHookExW` / `WH_KEYBOARD_LL`) rather than `RegisterHotKey` / `tauri-plugin-global-shortcut` alone, since standard hotkey APIs do not support modifier double-taps.
+   - **Trigger Rules:** Two clean key-down + key-up taps of `VK_RCONTROL` within `300 ms` (configurable), each tap duration `< 250 ms`; any other key pressed in between cancels/resets the state machine (preventing misfires on `RCtrl+C`, etc.).
+   - **Fallback & Config:** Configurable in Settings with standard key-combo fallback (via `tauri-plugin-global-shortcut`) if Right Ctrl is unavailable, plus startup notification if hook/shortcut registration fails.
+2. **Window Lifecycle & Blur-to-Hide:**
+   - **Blur-to-Hide:** Enabled by default (`true`), with a `150–200 ms` grace period after showing the window before honoring blur events (preventing focus-race flicker and IME candidate-window misfires).
+   - **Pin / Always-on-Top:** Header toggle temporarily suspends blur-to-hide when pinned for side-by-side reference.
+   - **Manual Dismiss & Tray:** `Esc` cancels an active stream or hides the window; `CloseRequested` (`Alt+F4`) hides to tray instead of exiting; enforce `tauri-plugin-single-instance` and declare `src-tauri/capabilities/`.
+   - **Shortcuts:** `Ctrl+Enter` strictly submits (guarded against Chinese IME `isComposing`); `Ctrl+Tab` or `Alt+1..4` cycles tone presets (do not hijack `Tab`).
+3. **Magpie Backend (`llm/magpie.rs`):**
+   - **Base URL:** `http://127.0.0.1:3425/v1` (OpenAI-compatible, configurable via `MAGPIE_BASE_URL`; loopback-validated by default).
+   - **Target Model:** `group/translate` (Magpie order routing group: DeepSeek V4.1 Flash → Helium → fallback; configurable via `MAGPIE_MODEL`). **Action required before v1 launch:** create `group/translate` in local Magpie (currently returns `404` on `magpie v0.1.6743`).
+   - **Auth Token:** Optional on local loopback (`MAGPIE_API_KEY`); if set, send `Authorization: Bearer <key>` (required for Docker/LAN/WSL or budgeted keys); if unset, pass a non-empty local placeholder token when required by the client/SDK. Never persist real keys in plaintext `settings.json`.
+   - **Reasoning Effort:** Default to `"none"` / `"low"` (or omit) for minimal latency and cost.
+   - **Timeouts & SSE Hygiene:** Ignore SSE comment lines (`: keepalive`); use a `20–25 s` first-token timeout (to tolerate slower fallback routes like Helium) and `15 s` idle-chunk timeout, with request-ID tagging to drop stale chunks.
+4. **Streaming Output Protocol & Graceful Fallback (`prompt.rs`):**
+   - **Format:** Stream XML-like tags (`<polished>...</polished>` and `<translation>...</translation>`), wrapping user text in `<input>...</input>`.
+   - **Graceful Fallback:** Strip accidental leading/trailing markdown code fences (e.g., ```` ```xml ```` / ```` ``` ````); if `<polished>` / `<translation>` tags are missing at stream end, render the raw cleaned output into the `<translation>` pane and mark the result as unparsed/translate-only rather than failing silently. Gate Copy or show an incomplete indicator until stream completion validates cleanly.
+5. **History & Persistence:**
+   - **No disk persistence in v1.** Maintain an **in-memory ring buffer** (last 20–30 items, cleared on exit) with quick previous/next recall so accidental blur-to-hide never loses a recent translation.
+   - **Deferred out of v1:** Auto-paste (`SendInput`) and automatic third-party web translation fallback remain out of v1 per Section 9.
+
+### Live Magpie Smoke Test Results (2026-12-19, Windows Host `http://127.0.0.1:3425`, `magpie v0.1.6743`)
+
+Tested with a Chinese input containing smart quotes (`“自动回贴”`), a newline, and inline code (`` `Ctrl+Enter` ``, `` `window.hide()` ``) using `stream: true` and `reasoning_effort: "none"`:
+
+| Target Model | HTTP Status | Served Model | TTFT | Total | Tag Adherence & Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `group/translate` | `404 Not Found` | — | — | 1.16 s | Group does not exist yet in local Magpie; must be created before v1 launch. |
+| `auto/deepseek-v4.1-flash` | `200 OK` | `group/auto-deepseek-v4-1-flash` | **1.12 s** | **1.83 s** | Clean `<polished>` + `<translation>`, no fences/preamble; quotes, newline, and inline code preserved. Note: translated `“自动回贴”` as `"auto-reply"` (context nuance). |
+| `group/auto-gemini-4-helium` | `200 OK` | `group/auto-gemini-4-helium` | **13.47 s** | **14.24 s** | Clean `<polished>` + `<translation>`, no fences/preamble; quotes, newline, and inline code preserved (`"auto-paste"`). Emitted `: keepalive` SSE comment lines while waiting. |
