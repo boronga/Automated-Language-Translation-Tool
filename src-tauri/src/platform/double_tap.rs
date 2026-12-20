@@ -152,4 +152,66 @@ mod tests {
         assert!(!det.on_key_event(true, true, t0 + Duration::from_millis(160)));
         assert!(!det.on_key_event(true, false, t0 + Duration::from_millis(200)));
     }
+
+    #[test]
+    fn macos_device_ctrl_masks_distinguish_left_and_right_ctrl() {
+        // Left Ctrl pressed alone
+        assert_eq!(
+            macos_ctrl_flag_event(MAC_KVK_CONTROL, MAC_FLAG_CTRL | MAC_DEVICE_LCTRL, MAC_KVK_CONTROL),
+            Some((true, true))
+        );
+        // Right Ctrl pressed while Left Ctrl is still held -> non-target key down (cancels sequence)
+        assert_eq!(
+            macos_ctrl_flag_event(
+                MAC_KVK_RIGHT_CONTROL,
+                MAC_FLAG_CTRL | MAC_DEVICE_LCTRL | MAC_DEVICE_RCTRL,
+                MAC_KVK_CONTROL
+            ),
+            Some((false, true))
+        );
+        // Left Ctrl released while Right Ctrl is still held -> Left Ctrl is up even though combined Control flag stays set
+        assert_eq!(
+            macos_ctrl_flag_event(
+                MAC_KVK_CONTROL,
+                MAC_FLAG_CTRL | MAC_DEVICE_RCTRL,
+                MAC_KVK_CONTROL
+            ),
+            Some((true, false))
+        );
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub const MAC_KVK_CONTROL: u32 = 0x3B;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub const MAC_KVK_RIGHT_CONTROL: u32 = 0x3E;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub const MAC_FLAG_CTRL: u64 = 0x0004_0000;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub const MAC_DEVICE_LCTRL: u64 = 0x0000_0001;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub const MAC_DEVICE_RCTRL: u64 = 0x0000_2000;
+
+/// Interpret a macOS `kCGEventFlagsChanged` event into `(is_target_key, is_down)` for `DoubleTapDetector`.
+/// Uses macOS device-dependent Left/Right Control flags so external keyboards pressing both Ctrl keys
+/// simultaneously do not confuse Left and Right release transitions.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn macos_ctrl_flag_event(keycode: u32, flags: u64, target_keycode: u32) -> Option<(bool, bool)> {
+    if keycode == target_keycode {
+        let side_mask = if target_keycode == MAC_KVK_CONTROL {
+            MAC_DEVICE_LCTRL
+        } else {
+            MAC_DEVICE_RCTRL
+        };
+        let has_device_bits = (flags & (MAC_DEVICE_LCTRL | MAC_DEVICE_RCTRL)) != 0;
+        let is_down = if has_device_bits {
+            (flags & side_mask) != 0
+        } else {
+            (flags & MAC_FLAG_CTRL) != 0
+        };
+        Some((true, is_down))
+    } else {
+        // Any other modifier key change cancels an in-progress Ctrl double-tap
+        Some((false, true))
+    }
 }

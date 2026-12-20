@@ -173,7 +173,38 @@ pub fn apply_hotkey_settings(app: &AppHandle, settings: &AppSettings) -> HotkeyS
                     )
                 }
             }
-            #[cfg(not(target_os = "windows"))]
+            #[cfg(target_os = "macos")]
+            {
+                if crate::platform::macos::is_hook_active() {
+                    let target_vk = if is_left {
+                        crate::platform::macos::VK_LEFT_CTRL
+                    } else {
+                        crate::platform::macos::VK_RIGHT_CTRL
+                    };
+                    crate::platform::macos::update_double_ctrl_hook(
+                        true,
+                        target_vk,
+                        settings.double_tap_window_ms,
+                        settings.double_tap_max_press_ms,
+                    );
+                    HotkeyStatus {
+                        active_mode: settings.hotkey_mode.clone(),
+                        active_label: label.to_string(),
+                        warning: if !is_left {
+                            Some("Built-in MacBook keyboards only have Left Control; Right Control requires an external keyboard.".to_string())
+                        } else {
+                            None
+                        },
+                    }
+                } else {
+                    register_fallback_shortcut(
+                        app,
+                        &settings.fallback_shortcut,
+                        Some("Input Monitoring permission required for double-tap Ctrl; using fallback shortcut".to_string()),
+                    )
+                }
+            }
+            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
             {
                 register_fallback_shortcut(
                     app,
@@ -187,6 +218,13 @@ pub fn apply_hotkey_settings(app: &AppHandle, settings: &AppSettings) -> HotkeyS
             crate::platform::windows::update_double_ctrl_hook(
                 false,
                 crate::platform::windows::VK_LEFT_CTRL,
+                settings.double_tap_window_ms,
+                settings.double_tap_max_press_ms,
+            );
+            #[cfg(target_os = "macos")]
+            crate::platform::macos::update_double_ctrl_hook(
+                false,
+                crate::platform::macos::VK_LEFT_CTRL,
                 settings.double_tap_window_ms,
                 settings.double_tap_max_press_ms,
             );

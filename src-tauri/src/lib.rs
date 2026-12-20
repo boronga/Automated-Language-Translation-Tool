@@ -37,6 +37,9 @@ pub fn run() {
         )
         .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
             let config_dir = app
                 .path()
                 .app_config_dir()
@@ -113,6 +116,30 @@ pub fn run() {
                     platform::windows::VK_LEFT_CTRL
                 };
                 if let Err(e) = platform::windows::start_double_ctrl_hook(
+                    target_vk,
+                    settings.double_tap_window_ms,
+                    settings.double_tap_max_press_ms,
+                    hook_enabled,
+                    move || {
+                        toggle_main_window(&app_handle);
+                    },
+                ) {
+                    hook_warning = Some(e);
+                }
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let app_handle = app.handle().clone();
+                let hook_enabled = matches!(
+                    settings.hotkey_mode,
+                    HotkeyMode::DoubleLctrl | HotkeyMode::DoubleRctrl
+                );
+                let target_vk = if settings.hotkey_mode == HotkeyMode::DoubleRctrl {
+                    platform::macos::VK_RIGHT_CTRL
+                } else {
+                    platform::macos::VK_LEFT_CTRL
+                };
+                if let Err(e) = platform::macos::start_double_ctrl_hook(
                     target_vk,
                     settings.double_tap_window_ms,
                     settings.double_tap_max_press_ms,
