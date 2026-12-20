@@ -6,8 +6,8 @@ mod prompt;
 
 use commands::{
     apply_hotkey_settings, cancel_translation, check_magpie_health, get_hotkey_status,
-    get_settings, hide_window, list_magpie_models, save_settings, set_pinned, show_main_window,
-    start_translation, toggle_main_window, AppState, HotkeyStatus,
+    get_settings, hide_window, list_magpie_models, save_settings, set_blur_suspended, set_pinned,
+    show_main_window, start_translation, toggle_main_window, AppState, HotkeyStatus,
 };
 use config::{load_settings_from_path, HotkeyMode};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -17,6 +17,8 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, WindowEvent};
 use tauri_plugin_global_shortcut::ShortcutState;
+
+const BLUR_DEBOUNCE_MS: u64 = 50;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -48,10 +50,19 @@ pub fn run() {
                 warning: None,
             };
 
+            let http_client = reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(5))
+                .pool_idle_timeout(Duration::from_secs(60))
+                .build()
+                .expect("failed to build shared HTTP client");
+
             app.manage(AppState {
                 settings: Mutex::new(settings.clone()),
                 settings_path,
+                http_client,
                 pinned: AtomicBool::new(false),
+                blur_suspended: AtomicBool::new(false),
+                show_generation: AtomicU64::new(1),
                 last_shown_at: Mutex::new(Some(Instant::now())),
                 latest_request_id: AtomicU64::new(0),
                 active_task: Mutex::new(None),
@@ -87,13 +98,22 @@ pub fn run() {
             }
             tray_builder.build(app)?;
 
-            // Start Windows low-level Right Ctrl double-tap hook
+            // Start Windows low-level Ctrl double-tap hook (Left Ctrl default, Right Ctrl optional)
             let mut hook_warning: Option<String> = None;
             #[cfg(target_os = "windows")]
             {
                 let app_handle = app.handle().clone();
-                let hook_enabled = settings.hotkey_mode == HotkeyMode::DoubleRctrl;
-                if let Err(e) = platform::windows::start_double_rctrl_hook(
+                let hook_enabled = matches!(
+                    settings.hotkey_mode,
+                    HotkeyMode::DoubleLctrl | HotkeyMode::DoubleRctrl
+                );
+                let target_vk = if settings.hotkey_mode == HotkeyMode::DoubleRctrl {
+                    platform::windows::VK_RIGHT_CTRL
+                } else {
+                    platform::windows::VK_LEFT_CTRL
+                };
+                if let Err(e) = platform::windows::start_double_ctrl_hook(
+                    target_vk,
                     settings.double_tap_window_ms,
                     settings.double_tap_max_press_ms,
                     hook_enabled,
@@ -107,7 +127,9 @@ pub fn run() {
 
             let mut status = apply_hotkey_settings(app.handle(), &settings);
             if let Some(warn) = hook_warning {
-                status.warning = Some(warn);
+                if status.warning.is_none() {
+                    status.warning = Some(warn);
+                }
             }
             if let Some(state) = app.try_state::<AppState>() {
                 if let Ok(mut hs) = state.hotkey_status.lock() {
@@ -125,7 +147,9 @@ pub fn run() {
                 }
                 WindowEvent::Focused(false) => {
                     if let Some(state) = window.app_handle().try_state::<AppState>() {
-                        if state.pinned.load(Ordering::Relaxed) {
+                        if state.pinned.load(Ordering::Relaxed)
+                            || state.blur_suspended.load(Ordering::Relaxed)
+                        {
                             return;
                         }
                         let (blur_to_hide, grace_ms) = state
@@ -143,9 +167,39 @@ pub fn run() {
                             .and_then(|ts| *ts)
                             .map(|shown| shown.elapsed() < Duration::from_millis(grace_ms))
                             .unwrap_or(false);
-                        if !within_grace {
-                            let _ = window.hide();
+                        if within_grace {
+                            return;
                         }
+
+                        let expected_gen = state.show_generation.load(Ordering::SeqCst);
+                        let win = window.clone();
+                        tauri::async_runtime::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(BLUR_DEBOUNCE_MS)).await;
+                            let Some(st) = win.app_handle().try_state::<AppState>() else {
+                                return;
+                            };
+                            if st.show_generation.load(Ordering::SeqCst) != expected_gen {
+                                return;
+                            }
+                            if st.pinned.load(Ordering::Relaxed)
+                                || st.blur_suspended.load(Ordering::Relaxed)
+                            {
+                                return;
+                            }
+                            let still_enabled = st
+                                .settings
+                                .lock()
+                                .map(|s| s.blur_to_hide)
+                                .unwrap_or(true);
+                            if !still_enabled {
+                                return;
+                            }
+                            let is_visible = win.is_visible().unwrap_or(false);
+                            let is_focused = win.is_focused().unwrap_or(false);
+                            if is_visible && !is_focused {
+                                let _ = win.hide();
+                            }
+                        });
                     }
                 }
                 _ => {}
@@ -160,6 +214,7 @@ pub fn run() {
             start_translation,
             cancel_translation,
             set_pinned,
+            set_blur_suspended,
             hide_window
         ])
         .run(tauri::generate_context!())

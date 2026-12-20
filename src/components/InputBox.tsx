@@ -21,6 +21,8 @@ export function InputBox({
   onCancel,
 }: InputBoxProps) {
   const composingRef = useRef(false);
+  const isMac = /Mac|iPhone|iPad/i.test(navigator.userAgent);
+  const modKey = isMac ? "⌘" : "Ctrl";
   const charCount = value.length;
   const overLimit = charCount > MAX_CHARS;
 
@@ -52,7 +54,7 @@ export function InputBox({
             }
           }
         }}
-        placeholder="Type or paste text to polish & translate… (Ctrl+Enter to submit)"
+        placeholder={`Type or paste text to polish & translate… (${modKey}+Enter to submit)`}
         rows={4}
         className="w-full resize-none bg-transparent text-sm leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
       />
@@ -62,7 +64,7 @@ export function InputBox({
           {charCount} / {MAX_CHARS}
         </span>
         <div className="flex items-center gap-2">
-          <span>Ctrl+Enter Submit · Esc Cancel/Hide</span>
+          <span>{modKey}+Enter Submit · Esc Cancel/Hide</span>
           {isStreaming ? (
             <button
               type="button"

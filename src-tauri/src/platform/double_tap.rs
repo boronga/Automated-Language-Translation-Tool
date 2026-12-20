@@ -13,7 +13,7 @@ pub struct DoubleTapDetector {
     state: TapState,
     window: Duration,
     max_press: Duration,
-    rctrl_held: bool,
+    target_held: bool,
 }
 
 impl DoubleTapDetector {
@@ -22,7 +22,7 @@ impl DoubleTapDetector {
             state: TapState::Idle,
             window: Duration::from_millis(window_ms),
             max_press: Duration::from_millis(max_press_ms),
-            rctrl_held: false,
+            target_held: false,
         }
     }
 
@@ -34,6 +34,7 @@ impl DoubleTapDetector {
 
     pub fn reset(&mut self) {
         self.state = TapState::Idle;
+        self.target_held = false;
     }
 
     /// Process a key event. Returns `true` when a clean double-tap completes.
@@ -46,11 +47,11 @@ impl DoubleTapDetector {
         }
 
         if is_down {
-            // Ignore OS key-repeat events while Right Ctrl is already held down
-            if self.rctrl_held {
+            // Ignore OS key-repeat events while the target modifier is already held down
+            if self.target_held {
                 return false;
             }
-            self.rctrl_held = true;
+            self.target_held = true;
 
             match self.state {
                 TapState::Idle => {
@@ -69,7 +70,7 @@ impl DoubleTapDetector {
             }
             false
         } else {
-            self.rctrl_held = false;
+            self.target_held = false;
             match self.state {
                 TapState::FirstDown { down_at } => {
                     if now.saturating_duration_since(down_at) <= self.max_press {
@@ -134,5 +135,21 @@ mod tests {
         assert!(!det.on_key_event(true, false, t1 + Duration::from_millis(50)));
         assert!(!det.on_key_event(true, true, t1 + Duration::from_millis(500)));
         assert!(!det.on_key_event(true, false, t1 + Duration::from_millis(560)));
+    }
+
+    #[test]
+    fn key_repeat_and_reset_do_not_false_trigger() {
+        let mut det = DoubleTapDetector::new(300, 250);
+        let t0 = Instant::now();
+        // Held down with OS key-repeat events should not count as two taps
+        assert!(!det.on_key_event(true, true, t0));
+        assert!(!det.on_key_event(true, true, t0 + Duration::from_millis(40)));
+        assert!(!det.on_key_event(true, true, t0 + Duration::from_millis(80)));
+        assert!(!det.on_key_event(true, false, t0 + Duration::from_millis(120)));
+
+        // Reset mid-sequence (e.g., switching Left/Right Ctrl in Settings) clears half-tap
+        det.reset();
+        assert!(!det.on_key_event(true, true, t0 + Duration::from_millis(160)));
+        assert!(!det.on_key_event(true, false, t0 + Duration::from_millis(200)));
     }
 }

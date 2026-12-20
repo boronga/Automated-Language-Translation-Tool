@@ -21,6 +21,8 @@ export function SettingsModal({
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const isDoubleTap =
+    draft.hotkey_mode === "double_lctrl" || draft.hotkey_mode === "double_rctrl";
 
   const handleSave = async () => {
     setSaving(true);
@@ -123,11 +125,12 @@ export function SettingsModal({
               }
               className="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs focus:border-sky-500 focus:outline-none"
             >
-              <option value="double_rctrl">Double-tap Right Ctrl (default)</option>
+              <option value="double_lctrl">Double-tap Left Ctrl (default)</option>
+              <option value="double_rctrl">Double-tap Right Ctrl</option>
               <option value="shortcut">Standard Key Combo Fallback</option>
             </select>
 
-            {draft.hotkey_mode === "double_rctrl" ? (
+            {isDoubleTap ? (
               <div className="grid grid-cols-2 gap-2">
                 <label className="space-y-1">
                   <span className="text-[11px] text-zinc-400">

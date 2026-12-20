@@ -1,4 +1,4 @@
-export type HotkeyMode = "double_rctrl" | "shortcut";
+export type HotkeyMode = "double_lctrl" | "double_rctrl" | "shortcut";
 
 export type TonePreset = "Natural" | "Professional" | "Concise" | "Technical";
 

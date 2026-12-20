@@ -167,7 +167,7 @@ export function TopBar({
         <button
           type="button"
           onClick={onTogglePin}
-          title="Pin window (suspends blur-to-hide)"
+          title="Keep open on blur (suspends blur-to-hide)"
           className={`rounded px-1.5 py-0.5 text-[11px] transition ${
             pinned
               ? "bg-sky-500/20 text-sky-300 ring-1 ring-sky-500/40"

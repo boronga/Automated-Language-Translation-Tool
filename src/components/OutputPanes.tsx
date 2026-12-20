@@ -27,6 +27,8 @@ export function OutputPanes({
 }: OutputPanesProps) {
   const canCopyTranslation = !isStreaming && translation.trim().length > 0;
   const canCopyPolished = !isStreaming && polished.trim().length > 0;
+  const isMac = /Mac|iPhone|iPad/i.test(navigator.userAgent);
+  const modKey = isMac ? "⌘" : "Ctrl";
 
   return (
     <section className="flex min-h-0 flex-1 flex-col bg-zinc-950/90">
@@ -105,7 +107,7 @@ export function OutputPanes({
         <span>
           {ttftMs !== null && totalMs !== null
             ? `TTFT ${(ttftMs / 1000).toFixed(2)}s · Total ${(totalMs / 1000).toFixed(2)}s`
-            : "Ctrl+Tab Tone · Ctrl+C Copy result"}
+            : `Ctrl+Tab Tone · ${modKey}+C Copy result`}
         </span>
       </footer>
     </section>

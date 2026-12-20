@@ -8,13 +8,14 @@ pub const DEFAULT_MODEL: &str = "group/translate";
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum HotkeyMode {
+    DoubleLctrl,
     DoubleRctrl,
     Shortcut,
 }
 
 impl Default for HotkeyMode {
     fn default() -> Self {
-        Self::DoubleRctrl
+        Self::DoubleLctrl
     }
 }
 
@@ -57,7 +58,7 @@ impl Default for AppSettings {
             direct_translate: false,
             blur_to_hide: true,
             blur_grace_ms: 180,
-            hotkey_mode: HotkeyMode::DoubleRctrl,
+            hotkey_mode: HotkeyMode::DoubleLctrl,
             fallback_shortcut: "Alt+Shift+Space".to_string(),
             double_tap_window_ms: 300,
             double_tap_max_press_ms: 250,
@@ -157,5 +158,18 @@ mod tests {
         assert_eq!(parse_magpie_port_from_file(&path), Some(4567));
         let _ = fs::remove_file(&path);
         assert_eq!(parse_magpie_port_from_file(&path), None);
+    }
+
+    #[test]
+    fn defaults_to_double_lctrl_and_preserves_legacy_rctrl() {
+        let def = AppSettings::default();
+        assert_eq!(def.hotkey_mode, HotkeyMode::DoubleLctrl);
+
+        let mut legacy = def.clone();
+        legacy.hotkey_mode = HotkeyMode::DoubleRctrl;
+        let json = serde_json::to_string(&legacy).unwrap();
+        assert!(json.contains("\"double_rctrl\""));
+        let parsed: AppSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.hotkey_mode, HotkeyMode::DoubleRctrl);
     }
 }

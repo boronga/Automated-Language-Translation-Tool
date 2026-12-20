@@ -57,25 +57,15 @@ struct ModelEntry {
     id: String,
 }
 
-pub async fn check_health(settings: &AppSettings) -> MagpieHealth {
+pub async fn check_health(client: &reqwest::Client, settings: &AppSettings) -> MagpieHealth {
     let origin = settings.origin_url();
     let url = format!("{origin}/api/hello");
-    let client = match reqwest::Client::builder()
+    match client
+        .get(&url)
         .timeout(Duration::from_millis(800))
-        .build()
+        .send()
+        .await
     {
-        Ok(c) => c,
-        Err(e) => {
-            return MagpieHealth {
-                ok: false,
-                version: None,
-                base_url: settings.normalized_base_url(),
-                error: Some(e.to_string()),
-            }
-        }
-    };
-
-    match client.get(&url).send().await {
         Ok(resp) if resp.status().is_success() => {
             let version = resp.json::<HelloResp>().await.ok().and_then(|h| h.version);
             MagpieHealth {
@@ -100,15 +90,11 @@ pub async fn check_health(settings: &AppSettings) -> MagpieHealth {
     }
 }
 
-pub async fn list_models(settings: &AppSettings) -> Result<Vec<String>, String> {
+pub async fn list_models(client: &reqwest::Client, settings: &AppSettings) -> Result<Vec<String>, String> {
     let url = format!("{}/models", settings.normalized_base_url());
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(3))
-        .build()
-        .map_err(|e| e.to_string())?;
-
     let resp = client
         .get(&url)
+        .timeout(Duration::from_secs(3))
         .bearer_auth(settings.resolved_api_key())
         .send()
         .await
@@ -134,6 +120,7 @@ pub async fn list_models(settings: &AppSettings) -> Result<Vec<String>, String> 
 
 pub async fn stream_translation(
     app: AppHandle,
+    client: reqwest::Client,
     request_id: u64,
     settings: AppSettings,
     req: PromptRequest,
@@ -156,24 +143,6 @@ pub async fn stream_translation(
     if !effort.is_empty() && effort != "default" {
         body["reasoning_effort"] = json!(effort);
     }
-
-    let client = match reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(5))
-        .build()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = app.emit(
-                "translate:error",
-                TranslateErrorEvent {
-                    request_id,
-                    message: format!("HTTP client error: {e}"),
-                    cancelled: false,
-                },
-            );
-            return;
-        }
-    };
 
     let resp = match tokio::time::timeout_at(
         first_token_deadline,
@@ -217,15 +186,8 @@ pub async fn stream_translation(
             .ok()
             .and_then(Result::ok)
             .unwrap_or_default();
-        let preview = err_body.chars().take(240).collect::<String>();
-        let _ = app.emit(
-            "translate:error",
-            TranslateErrorEvent {
-                request_id,
-                message: format!("Magpie returned HTTP {status}: {preview}"),
-                cancelled: false,
-            },
-        );
+        let message = extract_error_message(status.as_u16(), &err_body);
+        emit_stream_error(&app, request_id, &message);
         return;
     }
 
@@ -381,9 +343,26 @@ fn emit_stream_error(app: &AppHandle, request_id: u64, message: &str) {
     );
 }
 
+pub fn extract_error_message(status_code: u16, body: &str) -> String {
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(body) {
+        if let Some(msg) = val
+            .get("error")
+            .and_then(|e| e.get("message"))
+            .and_then(|m| m.as_str())
+            .or_else(|| val.get("message").and_then(|m| m.as_str()))
+        {
+            let cleaned: String = msg.trim().chars().take(240).collect();
+            if !cleaned.is_empty() {
+                return format!("Magpie HTTP {status_code}: {cleaned}");
+            }
+        }
+    }
+    format!("Magpie returned HTTP {status_code}.")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::take_sse_line;
+    use super::{extract_error_message, take_sse_line};
 
     #[test]
     fn preserves_unicode_across_every_transport_boundary() {
@@ -402,5 +381,17 @@ mod tests {
     fn rejects_invalid_utf8_instead_of_replacing_it() {
         let mut buf = b"data: \xff\n".to_vec();
         assert!(take_sse_line(&mut buf).unwrap().is_err());
+    }
+
+    #[test]
+    fn extracts_openai_error_message_and_hides_raw_html() {
+        let json_err = r#"{"error":{"message":"magpie knows no model \"group/translate\""}}"#;
+        assert_eq!(
+            extract_error_message(404, json_err),
+            "Magpie HTTP 404: magpie knows no model \"group/translate\""
+        );
+
+        let html_err = "<html><body><h1>502 Bad Gateway</h1><p>internal stack</p></body></html>";
+        assert_eq!(extract_error_message(502, html_err), "Magpie returned HTTP 502.");
     }
 }

@@ -20,7 +20,7 @@ const FALLBACK_SETTINGS: AppSettings = {
   direct_translate: false,
   blur_to_hide: true,
   blur_grace_ms: 180,
-  hotkey_mode: "double_rctrl",
+  hotkey_mode: "double_lctrl",
   fallback_shortcut: "Alt+Shift+Space",
   double_tap_window_ms: 300,
   double_tap_max_press_ms: 250,
@@ -92,6 +92,10 @@ export default function App() {
       unlisten?.();
     };
   }, []);
+
+  useEffect(() => {
+    void invoke("set_blur_suspended", { suspended: settingsOpen }).catch(() => {});
+  }, [settingsOpen]);
 
   const persistSettings = useCallback(async (next: AppSettings) => {
     setSettings(next);
@@ -179,7 +183,7 @@ export default function App() {
         return;
       }
 
-      if (e.ctrlKey && e.key === ",") {
+      if ((e.ctrlKey || e.metaKey) && e.key === ",") {
         e.preventDefault();
         setSettingsOpen((prev) => !prev);
         return;
@@ -198,7 +202,7 @@ export default function App() {
         return;
       }
 
-      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "s") {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "s") {
         e.preventDefault();
         handleSwapLangs();
         return;
